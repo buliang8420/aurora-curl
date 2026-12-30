@@ -101,6 +101,15 @@
     backdrop-filter: blur(12px);
   }
 
+  #commentary {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    color: #8ff1e7;
+    font-size: 12px;
+    text-align: center;
+  }
+
   .score-head, .score-row {
     display: grid;
     grid-template-columns: 90px repeat(4, 25px) 34px;
@@ -245,6 +254,28 @@
 
   .center-message.visible { opacity: 1; }
 
+  #fgz {
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: #89f7d6;
+    color: #073339;
+  }
+
+  .center-message.score-flash {
+    top: 40%;
+    padding: 18px 8px;
+    background: linear-gradient(90deg, transparent, #052534f5 14% 86%, transparent);
+    border-block: 1px solid #89f7d688;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .score-flash.visible { animation: scoreFlash .65s ease-out; }
+    @keyframes scoreFlash {
+      from { filter: brightness(2); transform: translateX(-50%) scale(.9); }
+      to { filter: brightness(1); transform: translateX(-50%) scale(1); }
+    }
+  }
+
   .center-message strong {
     display: block;
     color: #eaffff;
@@ -367,6 +398,7 @@
         </div>
         <div class="score-row player" id="playerScore"></div>
         <div class="score-row ai" id="aiScore"></div>
+        <div id="commentary" role="status" hidden></div>
       </div>
       <div class="top-actions">
         <button class="icon-button" id="helpButton" title="Help (H)" aria-label="Help">?</button>
@@ -374,11 +406,11 @@
       </div>
     </div>
 
-    <div class="center-message" id="message"><strong></strong><span></span></div>
+    <div class="center-message" id="message" role="status"><strong></strong><span></span></div>
 
     <div class="bottom">
       <div class="shot-panel">
-        <div class="eyebrow" id="endLabel">End 1 of 4</div>
+        <div class="eyebrow"><span id="endLabel">End 1 of 4</span> <span id="fgz" hidden>FGZ</span></div>
         <div id="status">Ready to play</div>
         <div id="detail">Move the mouse to aim.</div>
       </div>
@@ -406,11 +438,13 @@
       <h2>How to play</h2>
       <div class="instructions">
         <b>Aim</b><span>Move your mouse across the sheet. The fading line previews the first part of the shot.</span>
+        <b>Call shot</b><span>Press 1 for a draw, 2 for a guard or 3 for a takeout. Aurora offers advice for your call. You control aim, power and curl.</span>
         <b>Throw</b><span>Hold the left mouse button to build power, then release. Dragging while holding also adjusts your aim.</span>
         <b>Curl</b><span>Press A / D or the left / right arrow keys to adjust spin before throwing.</span>
         <b>Sweep</b><span>While your stone travels, hold Space or move the mouse rapidly. Sweeping helps it travel farther and straighter.</span>
         <b>Score</b><span>The closest stone touching the house wins the end. Each winning stone closer than the opponent's best scores one point.</span>
         <b>Hammer</b><span>The team with the hammer throws last. The team that did not score gets it next; a blank end keeps it.</span>
+        <b>FGZ</b><span>On the first five throws of each end, hitting an opposing guard costs you the shot. Guards are between the hog and tee lines, outside the house.</span>
         <b>Hog line</b><span>A delivered stone must come to rest completely beyond the far hog line, unless it hits another stone.</span>
       </div>
       <button class="primary" id="closeHelp">Back to ice</button>
@@ -439,6 +473,8 @@
     result: document.getElementById("resultOverlay"),
     playerScore: document.getElementById("playerScore"),
     aiScore: document.getElementById("aiScore"),
+    commentary: document.getElementById("commentary"),
+    fgz: document.getElementById("fgz"),
     end: document.getElementById("endLabel"),
     status: document.getElementById("status"),
     detail: document.getElementById("detail"),
@@ -468,6 +504,11 @@
   const CURL_ACCEL = 8.5;
   const MAX_SPEED = 196;
   const MIN_SPEED = 80;
+  const SHOT_CALLS = [
+    { name: "DRAW", tip: "Draw close to the button." },
+    { name: "GUARD", tip: "Guard the lane just past the hog line." },
+    { name: "TAKEOUT", tip: "Use firm weight for a takeout." }
+  ];
   const TEAM_NAMES = { player: "YOU", ai: "AURORA" };
   const COLORS = {
     player: { main: "#dc7843", light: "#ffc093", dark: "#783b26", glow: "#ff9d62" },
@@ -552,7 +593,9 @@
       aiTimer: 1.1,
       endTimer: 0,
       messageTimer: 0,
+      shotCall: 0,
       totalThrows: 0,
+      guardShot: null,
       lastShot: false,
       shotHit: false,
       pause: false
@@ -687,16 +730,29 @@
 
   function updateUI() {
     if (!game) return;
+    ui.fgz.hidden = !(game.phase === "aim" ? game.totalThrows < 5 : game.guardShot);
+    ui.message.classList.toggle("score-flash", game.phase === "end");
     updateScoreRow(ui.playerScore, "player");
     updateScoreRow(ui.aiScore, "ai");
     ui.end.textContent = `End ${game.end} of 4 · ${game.hammer === "player" ? "Your" : "Aurora's"} hammer ♦`;
+
+    const calling = game.phase === "aim" && game.turn === "player";
+    const inFlight = game.phase === "moving" && game.delivered?.team === "player";
+    ui.commentary.hidden = !calling && !inFlight;
+    const call = SHOT_CALLS[game.shotCall];
+    const tip = call.name === "TAKEOUT" && !ui.fgz.hidden
+      ? "Takeout? Avoid protected guards."
+      : call.tip;
+    const line = inFlight ? `Let's see that ${call.name.toLowerCase()}.` : tip;
+    const commentary = `Aurora · ${line}`;
+    if (ui.commentary.textContent !== commentary) ui.commentary.textContent = commentary;
 
     let status = "";
     let detail = "";
     if (game.phase === "aim") {
       if (game.turn === "player") {
         status = `Your stone ${game.shots.player + 1} of 8`;
-        detail = game.charging ? "Release to throw." : "Aim, then hold and release to throw.";
+        detail = game.charging ? "Release to throw." : "1 Draw · 2 Guard · 3 Takeout · Hold to throw.";
       } else {
         status = `Aurora's stone ${game.shots.ai + 1} of 8`;
         detail = "Reading the house…";
@@ -708,7 +764,7 @@
         : "Watch the line develop.";
     } else if (game.phase === "end") {
       status = "End complete";
-      detail = "Preparing the next end.";
+      detail = game.end === 4 ? "Final score" : `${game.hammer === "player" ? "You have" : "Aurora has"} the next hammer.`;
     } else {
       status = "Game complete";
       detail = "Thanks for playing.";
@@ -755,6 +811,16 @@
       removed: false,
       trailTimer: 0
     };
+    // Determine protection at release, before any ricochets can move a guard.
+    if (game.totalThrows < 5) {
+      game.guardShot = {
+        guards: new Set(game.stones.filter(s =>
+          s.team !== team && s.y > HOUSE_Y && s.y + STONE_R <= HOG_Y &&
+          distance(s.x, s.y, HOUSE_X, HOUSE_Y) > HOUSE_R + STONE_R
+        )),
+        before: game.stones.map(s => ({ ...s }))
+      };
+    }
     game.stones.push(stone);
     game.delivered = stone;
     game.shots[team]++;
@@ -907,12 +973,20 @@
         }
         const nx = dx / d;
         const ny = dy / d;
+        const relative = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+        const shot = game.guardShot;
+        if (relative < 0 && shot && (shot.guards.has(a) || shot.guards.has(b))) {
+          removeStone(delivered);
+          game.stones = shot.before;
+          showMessage("FGZ foul", "Protected guard hit · Thrown stone removed", 2);
+          finishShot();
+          return;
+        }
         const overlap = minimum - d;
         a.x -= nx * overlap * .5;
         a.y -= ny * overlap * .5;
         b.x += nx * overlap * .5;
         b.y += ny * overlap * .5;
-        const relative = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
         if (relative < 0) {
           const impulse = -(1 + .92) * relative / 2;
           a.vx -= impulse * nx;
@@ -944,6 +1018,7 @@
     }
     game.stones = game.stones.filter(s => !s.removed);
     game.delivered = null;
+    game.guardShot = null;
     game.sweep = 0;
     if (game.totalThrows >= 16) {
       finishEnd();
@@ -979,7 +1054,7 @@
     scoreSound(points);
     showMessage(
       winner ? `${winner === "player" ? "You score" : "Aurora scores"} ${points}` : "Blank end",
-      winner ? `${game.hammer === "player" ? "You have" : "Aurora has"} the next hammer` : "Hammer stays where it is",
+      `End ${game.end} · You ${total("player")} – ${total("ai")} Aurora`,
       3.3
     );
     updateUI();
@@ -1005,6 +1080,7 @@
     game.aiTimer = 1.2;
     game.lastShot = false;
     game.spin = 0;
+    game.shotCall = 0;
     marks = [];
     showMessage(`End ${game.end}`, `${game.turn === "player" ? "You throw" : "Aurora throws"} first`, 2.2);
     updateUI();
@@ -1309,6 +1385,20 @@
       ctx.lineTo(points[i].x, points[i].y);
       ctx.stroke();
     }
+
+    // Anchor the call to the preview tip, keeping the whole label on the ice.
+    const tip = points[points.length - 1];
+    const labelX = clamp(tip.x, LEFT + 58, RIGHT - 58);
+    ctx.save();
+    ctx.fillStyle = "#052534ed";
+    roundedRect(labelX - 56, tip.y - 39, 112, 31, 10);
+    ctx.fill();
+    ctx.fillStyle = "#89f7d6";
+    ctx.font = "bold 18px system-ui";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(SHOT_CALLS[game.shotCall].name, labelX, tip.y - 23);
+    ctx.restore();
   }
 
   function drawStone(stone) {
@@ -1442,6 +1532,10 @@
       unlockAudio();
     }
     if (game.phase === "aim" && game.turn === "player" && !event.repeat) {
+      const choice = /^(?:Digit|Numpad)([123])$/.exec(event.code);
+      if (choice && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        game.shotCall = Number(choice[1]) - 1;
+      }
       if (event.code === "KeyA" || event.code === "ArrowLeft") game.spin = clamp(game.spin - 1, -3, 3);
       if (event.code === "KeyD" || event.code === "ArrowRight") game.spin = clamp(game.spin + 1, -3, 3);
       updateUI();
